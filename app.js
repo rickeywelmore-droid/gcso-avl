@@ -607,17 +607,37 @@ function setDefaultAuditRange(force = false) {
 }
 
 async function getAuditUnitKeys() {
+  // This shallow REST read needs the same signed-in identity as the SDK queries.
+  const user = firebase.auth().currentUser;
+  if (!user) throw new Error("Sign in to load audit events.");
+
+  const token = await user.getIdToken();
+  const url = new URL("/auditLogs.json", firebaseConfig.databaseURL);
+  url.searchParams.set("shallow", "true");
+  url.searchParams.set("auth", token);
+
+  let response;
   try {
-    const response = await fetch(`${firebaseConfig.databaseURL}/auditLogs.json?shallow=true`, { cache: "no-store" });
-    if (!response.ok) throw new Error(`HTTP ${response.status}`);
-    const data = await response.json();
-    const keys = data && typeof data === "object" ? Object.keys(data).filter(Boolean) : [];
-    auditKnownUnitKeys = keys;
-    return keys;
-  } catch (err) {
-    console.warn("Unable to list audit unit buckets:", err);
-    return auditKnownUnitKeys;
+    response = await fetch(url.href, { cache: "no-store", redirect: "error" });
+  } catch {
+    // Keep the authenticated URL out of application diagnostics.
+    throw new Error("Could not reach the audit database. Check your connection and retry.");
   }
+  if (!response.ok) {
+    throw new Error(`Audit lookup failed (HTTP ${response.status}).`);
+  }
+
+  const data = await response.json();
+  if (data !== null && typeof data !== "object") {
+    throw new Error("Unexpected audit database response.");
+  }
+  // Numeric unit IDs can produce a sparse JSON array with null placeholders.
+  const keys = Object.keys(data || {}).filter(key => data[key] !== null);
+  if (keys.some(key => data[key] !== true)) {
+    throw new Error("Unexpected audit unit list.");
+  }
+  auditKnownUnitKeys = keys;
+  return auditKnownUnitKeys;
 }
 
 async function fetchAuditRange(startMs, endMs) {
